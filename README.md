@@ -12,10 +12,10 @@ Scripts to update sfc_data.nc file for high-resolution SHiELD simulations
 
 ## Installation
 1. Clone the directory
-git clone https://github.com/samuelkyfung/process_script_SHiELD_sfc_data_hires.git
+`git clone https://github.com/samuelkyfung/process_script_SHiELD_sfc_data_hires.git`
 
 2. Install dependencies
-pip install -r requirements.txt
+`pip install -r requirements.txt`
 
 ## Usage
 - The `sample_run_script.sh` can execute the `sfc_data.nc` update process
@@ -26,7 +26,7 @@ pip install -r requirements.txt
 	- `stago_1km_stype_nc`: NetCDF file for 1 km STATSGO top soil type dataset to be used in the `update_sfc_data.py` for `stype` update in Expt 2
 	- `block`: Number of grids that values group into blocks ~ int(12 / {res_in_km}) to be used in `update_sfc_smooth.py` in Expt 3-5
 2. Make the run_script as executable and run the script
-	- `chmod +x sample_run_script.sh
+	- `chmod +x sample_run_script.sh`
 	- ./sample_run_script.sh
 
 

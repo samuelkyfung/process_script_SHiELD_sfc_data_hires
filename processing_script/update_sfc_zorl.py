@@ -2,8 +2,7 @@
 """
 update_sfc_zorl.py
 --------
-Update the zorl (surface roughness length) field of an sfc_data.nc file
-based on the existing vtype field already present in that file.
+Update the zorl (surface roughness length) in sfc_data.nc file based on vtype.
 
 Examples
 --------

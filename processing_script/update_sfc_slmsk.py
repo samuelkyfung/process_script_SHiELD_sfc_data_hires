@@ -2,7 +2,7 @@
 """
 update_sfc_slmsk.py
 --------
-Update the slmsk (land-sea mask) field of an sfc_data.nc file so that any
+Update the slmsk (land-sea mask) field in sfc_data.nc file so that any
 cell where vtype == 0 or stype == 0 (i.e. water, from the high-resolution
 vtype/stype regridding) is also marked as water (slmsk = 0).
 

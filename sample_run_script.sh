@@ -100,7 +100,7 @@ python /${update_sfc_smooth_script} \
 
 
 #---- Expt 5: Update smoothing in met initial condition [based on Expt 4] ----#
-sfc_file="${sfc_data_path}/sfc_data.vtype_stype_canopy.nc"
+sfc_file="${sfc_data_path}/sfc_data.vtype_stype_canopy_soilinit.nc"
 out_file="${sfc_data_path}/sfc_data.vtype_stype_canopy_soilinit_metinit.nc"
 vars_opt="f10m:all,t2m:all,q2m:all,uustar:all,ffmm:all,tisfc:land"
 python /${update_sfc_smooth_script} \

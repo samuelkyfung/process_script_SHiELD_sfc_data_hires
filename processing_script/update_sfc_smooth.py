@@ -4,8 +4,7 @@ update_sfc_smooth.py
 --------
 Smooth selected sfc_data.nc variables from coarse "blocky" values up to the
 fine target resolution, using block-center subsampling + linear
-interpolation + Gaussian smoothing (same method as the original canopy
-smoothing script).
+interpolation + Gaussian smoothing.
 
 Each variable can be smoothed over one of THREE domains, chosen per-variable via
 --vars_opt:
