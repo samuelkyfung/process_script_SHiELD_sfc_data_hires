@@ -9,6 +9,8 @@ First, download the WRF binary static data from:
 e.g.
     wget https://www2.mmm.ucar.edu/wrf/src/wps_files/modis_landuse_20class_30s_with_lakes.tar.bz2
     tar -xvjf modis_landuse_20class_30s_with_lakes.tar.bz2
+    wget https://www2.mmm.ucar.edu/wrf/src/wps_files/cglc_modis_lcz_global.tar.gz 
+    tar -xvzf cglc_modis_lcz_global.tar.gz
 
 Example
 --------
@@ -109,8 +111,9 @@ def wrf_sticher(idir, output_filename, varname):
           f"tile_z={tile_z} row_order={row_order} projection={projection}")
 
     # Keep files names with pattern of {#####}-{#####}.{#####}-{#####}
-    tile_files = sorted([os.path.basename(f) for f in glob.glob(os.path.join(idir, "*"))
-                         if re.match(r"^\d{5}-\d{5}\.\d{5}-\d{5}$", os.path.basename(f))])
+    #tile_files = sorted([os.path.basename(f) for f in glob.glob(os.path.join(idir, "*"))
+    #                     if re.match(r"^\d{5}-\d{5}\.\d{5}-\d{5}$", os.path.basename(f))])
+    tile_files = sorted([f for f in glob.glob(os.path.join(idir, "*")) if "index" not in f])
     if not tile_files:
         sys.exit("ERROR: no tile files {#####}-{#####}.{#####}-{#####} found in "+ f"{idir}")
 

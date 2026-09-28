@@ -6,6 +6,20 @@ Generic regridder: update ANY variable in a regional sfc_data.nc from ANY
 source NetCDF variable defined on a global/regular lat-lon grid, using a
 selectable aggregation method.
 
+MEMORY NOTE: for large source files (e.g. global 30-arcsecond datasets),
+this script does NOT load the entire source array into memory. It first
+computes the bounding box of the target (sfc_file) domain, then reads only
+that bounding box (plus a small safety margin) directly from the source
+NetCDF file on disk. This keeps memory usage proportional to your regional
+domain size, not the global source file size.
+
+Assumes the source lat/lon 1D coordinate arrays are monotonic (ascending
+or descending) in the file, which is standard for virtually all global
+lat-lon datasets. If they are NOT monotonic, the script falls back to a
+full read with a warning. If your target domain straddles the antimeridian
+/ 0-360 wrap point, the full longitude range is read (latitude is still
+restricted), which is a conservative fallback.
+
 Examples
 --------
 # Categorical landuse -> vtype, using majority vote, remapping water/lake
@@ -33,16 +47,18 @@ import netCDF4 as nc
 
 # ---------------------------------------------------------------------
 def half_spacing(arr, axis):
+    """Half the local grid spacing along `axis`, same shape as arr, edges
+    repeat the nearest interior spacing."""
     d = np.abs(np.diff(arr, axis=axis))
     if axis == 0:
-        d = np.concatenate([d[:1], d, d[-1:]], axis=0)
+        d = np.concatenate([d[:1], d], axis=0)
     else:
-        d = np.concatenate([d[:, :1], d, d[:, -1:]], axis=1)
+        d = np.concatenate([d[:, :1], d], axis=1)
     return d / 2.0
 
 
 def parse_remap(spec):
-    # for remapping based on remap 
+    # for remapping based on remap
     # e.g. '17:0,21:0' -> {17: 0, 21: 0}
     if not spec:
         return {}
@@ -62,10 +78,41 @@ def get_fill_value(var, override=None):
     return None
 
 
+def is_monotonic(arr):
+    d = np.diff(arr)
+    if np.all(d > 0):
+        return "ascending"
+    if np.all(d < 0):
+        return "descending"
+    return None
+
+
+def bbox_index_range(coord_1d, order, val_min, val_max, pad=2):
+    """Return (i0, i1) index range (Python slice, exclusive end) in the
+    ORIGINAL file ordering that covers [val_min, val_max], with `pad`
+    extra source pixels of safety margin on each side."""
+    n = coord_1d.size
+    if order == "ascending":
+        i0 = np.searchsorted(coord_1d, val_min, side="left") - pad
+        i1 = np.searchsorted(coord_1d, val_max, side="right") + pad
+    else:  # descending: searchsorted needs an ascending view
+        asc = coord_1d[::-1]
+        j0 = np.searchsorted(asc, val_min, side="left") - pad
+        j1 = np.searchsorted(asc, val_max, side="right") + pad
+        # map ascending-view indices back to original descending indices
+        i0 = n - j1
+        i1 = n - j0
+    i0 = max(i0, 0)
+    i1 = min(i1, n)
+    if i1 <= i0:
+        i1 = min(i0 + 1, n)
+    return i0, i1
+
+
 # ---------------------------------------------------------------------
-# Aggregation methods available for regridding data from dataset resolution 
+# Aggregation methods available for regridding data from dataset resolution
 # to sfc_data.nc resolution
-# 
+#
 # Methods: majority, mean, min, max
 # ---------------------------------------------------------------------
 def agg_majority(block, fill_value, n_categories):
@@ -156,65 +203,123 @@ def parse_args_fn():
     return parser.parse_args()
 
 
-
 # ---------------------------------------------------------------------
 def main():
     args = parse_args_fn()
 
-    # Load regional target grid 
+    # Load regional target grid
     ds_sfc = nc.Dataset(args.sfc_file, "r")
     geolon = ds_sfc.variables["geolon"][:].astype(np.float64)
     geolat = ds_sfc.variables["geolat"][:].astype(np.float64)
     ny, nx = geolon.shape
     ds_sfc.close()
 
-    # Load source data
-    print("Reading source data from", args.src_file)
+    # ---- Open source file, but only read 1D coords + metadata first ----
+    print("Reading source coordinates/metadata from", args.src_file)
     ds_src = nc.Dataset(args.src_file, "r")
-    src_lat = ds_src.variables[args.src_lat_var][:].astype(np.float64)
-    src_lon = ds_src.variables[args.src_lon_var][:].astype(np.float64)
+    src_lat_full = ds_src.variables[args.src_lat_var][:].astype(np.float64)
+    src_lon_full = ds_src.variables[args.src_lon_var][:].astype(np.float64)
     src_var_obj = ds_src.variables[args.src_var]
-    src_data = src_var_obj[:]
     fill_value = get_fill_value(src_var_obj, args.fill_value)
-    ds_src.close()
 
-    if src_data.ndim != 2:
-        sys.exit(f"ERROR: expected a 2D source variable, got shape "
-                  f"{src_data.shape}.")
+    lat_order = is_monotonic(src_lat_full)
+    lon_order = is_monotonic(src_lon_full)
 
-    if hasattr(src_data, "filled"):
-        # Masked array, using fill_value for masked cells
-        fv = fill_value if fill_value is not None else 255.0
-        src_data = src_data.filled(fv)
-        if fill_value is None:
-            fill_value = fv
+    if lat_order is None or lon_order is None:
+        print("WARNING: source lat/lon are not monotonic; falling back to "
+              "a full read (this may use a lot of memory).")
+        src_data = src_var_obj[:]
+        src_lat = src_lat_full
+        src_lon = src_lon_full
+        ds_src.close()
 
-    print(f"Source data range: {np.nanmin(src_data):.3f} to "
+        if hasattr(src_data, "filled"):
+            fv = fill_value if fill_value is not None else 255.0
+            src_data = src_data.filled(fv)
+            if fill_value is None:
+                fill_value = fv
+
+        if not np.all(np.diff(src_lon) > 0):
+            order = np.argsort(src_lon)
+            src_lon = src_lon[order]
+            src_data = src_data[:, order]
+        if src_lat[0] > src_lat[-1]:
+            src_lat = src_lat[::-1]
+            src_data = src_data[::-1, :]
+    else:
+        # Determine source lon convention (0-360 vs -180/180) from the
+        # cheap 1D array, then adjust target lon to match.
+        src_lon_0_360 = src_lon_full.min() >= -1e-6 and src_lon_full.max() > 180.0
+        geolon_adj = geolon.copy()
+        if src_lon_0_360:
+            geolon_adj[geolon_adj < 0] += 360.0
+        else:
+            geolon_adj[geolon_adj > 180.0] -= 360.0
+
+        dlat_src = abs(src_lat_full[1] - src_lat_full[0])
+        dlon_src = abs(src_lon_full[1] - src_lon_full[0])
+
+        dlon_half = half_spacing(geolon_adj, axis=1)
+        dlat_half = half_spacing(geolat, axis=0)
+        dlon_half = np.maximum(dlon_half, dlon_src)
+        dlat_half = np.maximum(dlat_half, dlat_src)
+
+        lat_min = float(np.min(geolat - dlat_half))
+        lat_max = float(np.max(geolat + dlat_half))
+        lon_min = float(np.min(geolon_adj - dlon_half))
+        lon_max = float(np.max(geolon_adj + dlon_half))
+
+        j0, j1 = bbox_index_range(src_lat_full, lat_order, lat_min, lat_max)
+
+        if lon_min <= lon_max:
+            i0, i1 = bbox_index_range(src_lon_full, lon_order, lon_min, lon_max)
+        else:
+            # target domain straddles the antimeridian/wrap point;
+            # conservative fallback: read the full longitude range
+            print("WARNING: target domain appears to straddle the lon wrap "
+                  "point; reading full longitude range (latitude is still "
+                  "restricted).")
+            i0, i1 = 0, src_lon_full.size
+
+        n_total = src_lat_full.size * src_lon_full.size
+        n_subset = (j1 - j0) * (i1 - i0)
+        print(f"Reading source subset rows[{j0}:{j1}] cols[{i0}:{i1}] "
+              f"({n_subset:,} cells) instead of the full {n_total:,} cells "
+              f"({100*n_subset/n_total:.2f}% of the source file).")
+
+        src_data = src_var_obj[j0:j1, i0:i1]
+        src_lat = src_lat_full[j0:j1]
+        src_lon = src_lon_full[i0:i1]
+        ds_src.close()
+
+        if hasattr(src_data, "filled"):
+            fv = fill_value if fill_value is not None else 255.0
+            src_data = src_data.filled(fv)
+            if fill_value is None:
+                fill_value = fv
+
+        # Normalize the (small) subset to ascending order for searchsorted
+        if lon_order == "descending":
+            src_lon = src_lon[::-1]
+            src_data = src_data[:, ::-1]
+        if lat_order == "descending":
+            src_lat = src_lat[::-1]
+            src_data = src_data[::-1, :]
+
+    print(f"Source subset range: {np.nanmin(src_data):.3f} to "
           f"{np.nanmax(src_data):.3f}, fill_value={fill_value}")
 
-    # Make src_lon ascending 
-    if not np.all(np.diff(src_lon) > 0):
-        order = np.argsort(src_lon)
-        src_lon = src_lon[order]
-        src_data = src_data[:, order]
-
-    # Check if src_lon uses 0 to 360, if not that is -180 to 180
+    # Re-derive lon convention/adjustment against the (possibly subset) src_lon
     src_lon_0_360 = src_lon.min() >= -1e-6 and src_lon.max() > 180.0
-
     geolon_adj = geolon.copy()
     if src_lon_0_360:
         geolon_adj[geolon_adj < 0] += 360.0
     else:
         geolon_adj[geolon_adj > 180.0] -= 360.0
 
-    # Make src_lat ascending (searchsorted requires ascending order)
-    if src_lat[0] > src_lat[-1]:
-        src_lat = src_lat[::-1]
-        src_data = src_data[::-1, :]
-
     nlat, nlon = src_data.shape
-    dlat_src = abs(src_lat[1] - src_lat[0])
-    dlon_src = abs(src_lon[1] - src_lon[0])
+    dlat_src = abs(src_lat[1] - src_lat[0]) if nlat > 1 else 1.0
+    dlon_src = abs(src_lon[1] - src_lon[0]) if nlon > 1 else 1.0
 
     n_categories = args.n_categories
     if args.method == "majority" and n_categories is None:
@@ -238,7 +343,7 @@ def main():
     if args.method == "nearest":
         for j in range(ny):
             if j % 100 == 0:
-                print(f"  row {j}/{ny}  ({time.time()-t0:.1f}s elapsed)",flush=True)
+                print(f"  row {j}/{ny}  ({time.time()-t0:.1f}s elapsed)", flush=True)
             lat_row = geolat[j, :]
             lon_row = geolon_adj[j, :]
             j_idx = np.clip(np.searchsorted(src_lat, lat_row), 0, nlat - 1)
@@ -248,7 +353,7 @@ def main():
         aggregator = AGGREGATORS[args.method]
         for j in range(ny):
             if j % 100 == 0:
-                print(f"  row {j}/{ny}  ({time.time()-t0:.1f}s elapsed)",flush=True)
+                print(f"  row {j}/{ny}  ({time.time()-t0:.1f}s elapsed)", flush=True)
             lat_row = geolat[j, :]
             lon_row = geolon_adj[j, :]
             dla_row = dlat_half[j, :]
@@ -260,22 +365,22 @@ def main():
                 dlo = dlo_row[i]
                 dla = dla_row[i]
 
-                lon_min, lon_max = lon_c - dlo, lon_c + dlo
-                lat_min, lat_max = lat_c - dla, lat_c + dla
+                lon_min_c, lon_max_c = lon_c - dlo, lon_c + dlo
+                lat_min_c, lat_max_c = lat_c - dla, lat_c + dla
 
-                i0 = np.searchsorted(src_lon, lon_min, side="left")
-                i1 = np.searchsorted(src_lon, lon_max, side="right")
-                j0 = np.searchsorted(src_lat, lat_min, side="left")
-                j1 = np.searchsorted(src_lat, lat_max, side="right")
+                i0c = np.searchsorted(src_lon, lon_min_c, side="left")
+                i1c = np.searchsorted(src_lon, lon_max_c, side="right")
+                j0c = np.searchsorted(src_lat, lat_min_c, side="left")
+                j1c = np.searchsorted(src_lat, lat_max_c, side="right")
 
-                if i1 <= i0:
-                    i1 = i0 + 1
-                if j1 <= j0:
-                    j1 = j0 + 1
-                i0 = max(i0, 0); i1 = min(i1, nlon)
-                j0 = max(j0, 0); j1 = min(j1, nlat)
+                if i1c <= i0c:
+                    i1c = i0c + 1
+                if j1c <= j0c:
+                    j1c = j0c + 1
+                i0c = max(i0c, 0); i1c = min(i1c, nlon)
+                j0c = max(j0c, 0); j1c = min(j1c, nlat)
 
-                block = src_data[j0:j1, i0:i1]
+                block = src_data[j0c:j1c, i0c:i1c]
                 if block.size == 0:
                     jn = int(np.clip(np.searchsorted(src_lat, lat_c), 0, nlat - 1))
                     inn = int(np.clip(np.searchsorted(src_lon, lon_c), 0, nlon - 1))
