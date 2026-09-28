@@ -113,11 +113,12 @@ def wrf_sticher(idir, output_filename, varname):
     # Keep files names with pattern of {#####}-{#####}.{#####}-{#####}
     #tile_files = sorted([os.path.basename(f) for f in glob.glob(os.path.join(idir, "*"))
     #                     if re.match(r"^\d{5}-\d{5}\.\d{5}-\d{5}$", os.path.basename(f))])
-    tile_files = sorted([f for f in glob.glob(os.path.join(idir, "*")) if "index" not in f])
+    tile_files = sorted([os.path.basename(f) for f in glob.glob(os.path.join(idir, "*")) if "index" not in f])
     if not tile_files:
         sys.exit("ERROR: no tile files {#####}-{#####}.{#####}-{#####} found in "+ f"{idir}")
-
-    x_part, y_part = tile_files[-1].split(".")
+    
+    x_part, y_part = tile_files[-1].split(".", 1)
+    print(x_part)
     global_x = int(x_part.split("-")[1])
     global_y = int(y_part.split("-")[1])
 
